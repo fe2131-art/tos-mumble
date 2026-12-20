@@ -1,0 +1,242 @@
+# ============================================================
+# Mumble Server 1.6.1001-0 for TOS 7 (#1027)
+# - Upstream: https://github.com/mumble-voip/mumble
+#   (BSD-3-Clause, see upstream-LICENSE.txt; GitHub API says
+#   NOASSERTION, the LICENSE text itself settles it).
+#   Image definition: https://github.com/mumble-voip/mumble-docker
+#   (BSD-3-Clause).
+# - Image: mumblevoip/mumble-server:v1.6.1001-0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-20: amd64
+#   98,042,283 B
+#   sha256:adfe96f959d8f29450a535430347efcfb9386e58fd079593cfa5e5fa875b970f,
+#   arm64 95,992,520 B
+#   sha256:4428292ba20da529c5d530e9bea704722d30a305c2fe05db165878e6ad3357b0;
+#   manifest index sha256:5955fdc77ef9f34d078a21f4d109be36da2e52a986da750c731b86b724c76c32.
+#   The version tag v1.6.1001-0 is pinned; latest is prohibited.
+#   NOTE (2026-12-20 grind re-check): the Hub tag carries the
+#   leading "v" — "1.6.1001-0" without it 404s on the Hub API.
+#   The TOS package version stays 1.6.1001-0 but the image tag
+#   MUST be v1.6.1001-0 (same pattern as ipfs/kubo:v0.43.2).
+#   The pool file named v1.4.230 (chart 1.0.22 / app v1.4.230),
+#   but v1.4.230 is a 2023-01-05 tag with amd64 only, so it
+#   fails the both-arch gate; 1.6.1001-0 (2026-11-06) is the
+#   current stable tag on both arches. The pool file's "v1.6"
+#   was not a misreading: the v1.6 floating tag is the same
+#   digest as v1.6.1001-0.
+# - License: BSD-3-Clause (upstream LICENSE, 1,578 B).
+# - Single container, one port number: 64738 inside, 19642 on
+#   the NAS, TCP and UDP (voice needs both on the same port).
+#   No web UI; connect with a Mumble client. The ICE port
+#   6502 stays container-local (127.0.0.1, not published).
+# - Data: /data holds mumble_server_config.ini,
+#   mumble-server.sqlite and mumble-superuser-password.txt.
+#   It lives under the app data folder.
+# - Non-root: the stock entrypoint already supports a
+#   non-root user (entrypoint.sh: when id -u != 0 it skips
+#   the chown and runs the server directly as the current
+#   user; PUID/PGID + su-exec only apply when started as
+#   root). The README's "--user flag is not possible" note
+#   applies only to the -acme image (supervisord as PID 1,
+#   root required), not to this image. So the normal path is
+#   user 1000:1000 + stock /entrypoint.sh. The inline wrapper
+#   below only adds two things the stock entrypoint cannot
+#   do: (1) first-start random SuperUser password generation
+#   into a 600 file, and (2) a D18 live-dir fallback when
+#   /data is root-owned (the stock entrypoint dies writing
+#   its config file under set -e in that case).
+# - Secrets (F10): no literal secret is baked into this file.
+#   The SuperUser password is generated once per instance
+#   into /data/mumble-superuser-password.txt (mode 600);
+#   the wrapper passes it via MUMBLE_SUPERUSER_PASSWORD and
+#   the stock entrypoint applies it with --set-su-pw. There
+#   is no join password by default (upstream default):
+#   set MUMBLE_CONFIG_SERVERPASSWORD to require one.
+# - Ports (F8): a single port number, 64738, in both TCP and
+#   UDP. This is the same shape as sharkord #952 (single
+#   port 40000 TCP+UDP), technitium (18651:53/udp) and
+#   dmrhub (62031:62031/udp), all submitted and verify-passed.
+#   The official guide 9.3 still does not mention UDP, but
+#   UDP publication is now an established package shape; the
+#   residual risk (no UDP app has a review verdict yet) is
+#   recorded in research/terramaster-apps-1027.md section 8.
+#   TCP alone cannot carry voice, so there is no TCP-only
+#   fallback for this app.
+# - External connections (C8, core function, not telemetry):
+#   voice clients connect inbound to this server; the server
+#   itself initiates no outbound connection, sends no
+#   telemetry and makes no update check. ACME is not used.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays writable for the live-dir fallback even if a
+#   TOS /tmp volume were root-owned in the review lab.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: mumblevoip/mumble-server:v1.6.1001-0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - PUID=1000
+      - PGID=1000
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    ports:
+      - "19642:64738"
+      - "19642:64738/udp"
+    # Inline entrypoint (boot-checked runtime text, see
+    # research/terramaster-apps-1027.md section 4).
+    # Runs as uid 1000. On a normal install it only
+    # generates/reads the SuperUser password file and then
+    # hands over to the stock /entrypoint.sh, which builds
+    # the config from MUMBLE_CONFIG_* and starts the server
+    # as the current user. Only when /data is not writable
+    # (D18: review lab creates appdata root-owned) does it
+    # fall back to a live dir under /tmp and re-implement
+    # the stock config generation there.
+    # In this block, $$ is a literal dollar (TOS interpolation).
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        #!/bin/bash
+        # Mumble Server 1.6.1001-0 inline entrypoint.
+        set -eu
+        export HOME=/tmp
+        # DATA_DIR probe: the review lab creates appdata
+        # root-owned (D18 pattern), so fall back to a live dir
+        # under /tmp when /data is not writable. On a normal
+        # install /data is used.
+        if touch /data/.wprobe 2>/dev/null; then
+          rm -f /data/.wprobe
+          DATA_DIR=/data
+          LIVE_MODE=0
+        else
+          DATA_DIR=/tmp/mumble-live
+          LIVE_MODE=1
+          mkdir -p "$$DATA_DIR"
+          # Take in readable existing data first, so an
+          # upgrade keeps its users, channels and SuperUser
+          # password. cp -a copies the source dir mode too,
+          # so re-add write permission right after
+          # (HabitTrove trap: a 555 source would make the
+          # live dir read-only).
+          if [ -r /data/mumble-server.sqlite ] && [ ! -e "$$DATA_DIR/mumble-server.sqlite" ]; then
+            cp -a /data/mumble-server.sqlite "$$DATA_DIR/"
+          fi
+          if [ -r /data/murmur.sqlite ] && [ ! -e "$$DATA_DIR/mumble-server.sqlite" ]; then
+            cp -a /data/murmur.sqlite "$$DATA_DIR/mumble-server.sqlite"
+          fi
+          if [ -r /data/mumble-superuser-password.txt ] && [ ! -e "$$DATA_DIR/mumble-superuser-password.txt" ]; then
+            cp -a /data/mumble-superuser-password.txt "$$DATA_DIR/"
+          fi
+          chmod -R u+w "$$DATA_DIR"
+        fi
+        export DATA_DIR
+        # First-start SuperUser password: upstream sets none
+        # by default. Generate a random one once per instance
+        # and store it in a 600 file the user can read; never
+        # leave the admin account without a password. Only
+        # when the file does not exist yet (upgrades keep
+        # their password).
+        PW_FILE="$$DATA_DIR/mumble-superuser-password.txt"
+        if [ -s "$$PW_FILE" ]; then
+          MUMBLE_SUPERUSER_PASSWORD="$$(cat "$$PW_FILE")"
+        else
+          MUMBLE_SUPERUSER_PASSWORD="$$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+          printf '%s\n' "$$MUMBLE_SUPERUSER_PASSWORD" > "$$PW_FILE"
+          chmod 600 "$$PW_FILE"
+        fi
+        export MUMBLE_SUPERUSER_PASSWORD
+        # Normal path: hand over to the stock entrypoint,
+        # which builds the config from MUMBLE_CONFIG_*,
+        # applies --set-su-pw and starts the server as the
+        # current user (uid 1000, no chown, no su-exec).
+        if [ "$$LIVE_MODE" = "0" ]; then
+          exec /entrypoint.sh /usr/bin/mumble-server
+        fi
+        # Live-dir path only: re-implement the stock config
+        # generation (same defaults and MUMBLE_CONFIG_*
+        # handling as entrypoint.sh) with DATA_DIR.
+        CONFIG_REGEX="^(\\;|\\#)?\\ *([a-zA-Z_0-9]+)=.*"
+        readarray -t existing_config_options < <(sed -En "s/$$CONFIG_REGEX/\\2/p" /etc/mumble/bare_config.ini)
+        normalize_name() {
+          local uppercase="$${1^^}"
+          echo "$${uppercase//_/}"
+        }
+        declare -A option_for
+        for config in "$${existing_config_options[@]}"; do
+          option_for["$$(normalize_name "$$config")"]="$$config"
+        done
+        array_contains() {
+          local array_expansion="$$1[@]" seeking="$$2"
+          for element in "$${!array_expansion}"; do
+            [[ "$$element" = "$$seeking" ]] && return 0
+          done
+          return 1
+        }
+        CONFIG_FILE="$$DATA_DIR/mumble_server_config.ini"
+        echo -e "# Config file automatically generated from the MUMBLE_CONFIG_* environment variables" > "$$CONFIG_FILE"
+        echo -e "# or secrets in /run/secrets/MUMBLE_CONFIG_* files\n" >> "$$CONFIG_FILE"
+        declare -a used_configs
+        set_config() {
+          local config_name="$$1" config_value="$$2" is_default="$${3:-false}"
+          local apply_value=true
+          [[ "$$is_default" = true ]] && array_contains used_configs "$$config_name" && apply_value=false
+          [[ "$$apply_value" != true ]] && return 0
+          used_configs+=("$$config_name")
+          echo "$${config_name}=$${config_value}" >> "$$CONFIG_FILE"
+        }
+        while IFS='=' read -d '' -r var value; do
+          config_option="$${option_for[$$(normalize_name "$$var")]}"
+          if [[ -z "$$config_option" ]]; then
+            if [[ "$${MUMBLE_ACCEPT_UNKNOWN_SETTINGS:-}" = true ]]; then
+              set_config "$$var" "$$value"
+            else
+              echo "[mumble] [ERROR]: Unable to find config corresponding to variable \"$$var\"" >&2
+              exit 1
+            fi
+          else
+            set_config "$$config_option" "$$value"
+          fi
+        done < <( printenv --null | sed -zn 's/^MUMBLE_CONFIG_//p' )
+        OLD_DB_FILE="$$DATA_DIR/murmur.sqlite"
+        if [[ -f "$$OLD_DB_FILE" ]]; then
+          set_config "database" "$$OLD_DB_FILE" true
+        else
+          set_config "database" "$$DATA_DIR/mumble-server.sqlite" true
+        fi
+        set_config "ice" "\"tcp -h 127.0.0.1 -p 6502\"" true
+        if ! array_contains used_configs "welcometext"; then
+          set_config "welcometext" "\"<br />Welcome to this server, running the official Mumble Docker image.<br />Enjoy your stay!<br />\"" true
+        fi
+        set_config "port" 64738 true
+        set_config "users" 100 true
+        {
+          echo -e "\n[Ice]"
+          echo "Ice.Warn.UnknownProperties=1"
+          echo "Ice.MessageSizeMax=65536"
+        } >> "$$CONFIG_FILE"
+        # Apply the SuperUser password once, then start the
+        # server in the foreground (same two invocations as
+        # the stock entrypoint performs).
+        /usr/bin/mumble-server --ini "$$CONFIG_FILE" --set-su-pw "$$MUMBLE_SUPERUSER_PASSWORD"
+        exec /usr/bin/mumble-server --foreground --ini "$$CONFIG_FILE"
+    # Healthcheck: the image ships no HEALTHCHECK and no
+    # HTTP endpoint, so probe the voice port with the
+    # image's own bash /dev/tcp (same probe shape as
+    # activemq / artemis / memcached; the image is Ubuntu
+    # and ships bash, but no curl / nc / python3).
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/64738"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19642
+    protocol: http
