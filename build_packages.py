@@ -3,7 +3,7 @@
 import gzip, hashlib, io, json, re, tarfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent
-KEY = 'mumble'; APP_ID = 'mumble-fe2131art'; VERSION = '1.6.1001-0'
+KEY = 'mumble'; APP_ID = 'mumble-fe2131art'; VERSION = '1.6.1001-1'
 HOST_PORT = 19642; PUBLISHER = 'fe2131-art'
 HELP_URL = 'https://github.com/mumble-voip/mumble-docker'; OFFICIAL_URL = 'https://www.mumble.info/'
 CATEGORY = 'Utilities'
