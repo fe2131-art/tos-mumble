@@ -1,6 +1,6 @@
 # mumble for TOS 7 (TerraMaster App Center package)
 
-A TOS 7 Docker application package for mumble 1.6.1001-0,
+A TOS 7 Docker application package for mumble 1.6.1001-1,
 packaged unmodified from the official upstream Docker image.
 Official site: https://www.mumble.info/
 Help / documentation: https://github.com/mumble-voip/mumble-docker
